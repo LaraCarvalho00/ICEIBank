@@ -21,11 +21,11 @@ Usei o **Claude (Anthropic)** como apoio para adaptar o 2PC do roteiro (Node)
 para Python, escrever os testes de falha, o `Dockerfile`/`docker-compose.yml`,
 o código de nuvem (Lambda e criação dos recursos) e organizar esta
 documentação. Os testes de falha (`agencia/testes_falhas.py`) rodam contra 3
-agências reais em processos separados. O que **não** foi executado de ponta a
-ponta na máquina de desenvolvimento: o `docker compose up` (o Docker não estava
-instalado; só a sintaxe foi validada) e a Lambda dentro do LocalStack (o fluxo
-SNS → SQS e a Lambda foram exercitados contra o emulador `moto`, chamando o
-handler diretamente). Cada trecho entregue é passível de explicação e defesa
+agências reais em processos separados. Também validei com o Docker Desktop
+(Docker 29, Compose v5) e o LocalStack 4 reais: o `docker compose up --build`,
+o healthcheck, o reinício automático de um container derrubado por uma queda
+injetada, a Lambda executando dentro do LocalStack e o `testes_outbox.py`.
+Cada trecho entregue é passível de explicação e defesa
 por mim.
 
 ## O que mudou em relação ao Sprint 3
@@ -254,11 +254,21 @@ Resumo dos 16 cenários:
 | 15 | 10 transferências simultâneas de R$ 300 com R$ 1000 | 3 confirmadas, saldo final 100, nunca negativo |
 | 16 | invariante | total = 6000,00 (conservado), nada em dúvida, nada reservado, tudo `ENCERRADA` |
 
-Nuvem, contra o emulador `moto`: `criar_recursos.py` rodou duas vezes
-(idempotente). Dois COMMITs geraram 2 mensagens na fila, e o ABORT não gerou
-nenhuma. O handler da Lambda emitiu 2 comprovantes no S3 e no DynamoDB, e
-reprocessar as mesmas mensagens deu `DUPLICADO` (nada repetido).
-`testes_outbox.py`: 7 verificações ok.
+Containers e nuvem, com `docker compose up --build -d` (Docker 29 + LocalStack 4):
+
+- as 3 agências e o LocalStack ficam `healthy`; o `nuvem-setup` cria bucket,
+  tabela, tópico, fila, assinatura, papel, Lambda e gatilho;
+- duas transferências confirmadas viraram 2 comprovantes no S3 e no DynamoDB,
+  emitidos pela Lambda rodando **dentro do LocalStack**; a abortada não gerou
+  nenhum;
+- queda injetada (`coord-apos-decidir`) na agência 2: o container morreu com
+  código 1, o Docker o subiu de novo sozinho (`RestartCount` 0 → 1), o COMMIT
+  foi reentregue e o outbox publicou o comprovante da transação da queda;
+- `testes_outbox.py` contra o LocalStack: 7 verificações ok.
+
+Antes disso, o mesmo código de nuvem tinha sido exercitado contra o emulador
+`moto`. Reprocessar as mesmas mensagens no handler da Lambda deu `DUPLICADO`
+(idempotência).
 
 ## Questões das Partes A a F
 
