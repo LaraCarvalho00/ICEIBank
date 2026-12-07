@@ -20,4 +20,4 @@ print no topo de cada tela. Roteiro do vídeo: `roteiro-video-sprint4.md`.
 | `nuvem-comprovantes.png` | transferência confirmada → comprovante emitido pela Lambda no LocalStack: DynamoDB, S3, fila vazia e o JSON do S3 | cena 2 do `demo-sprint4-nuvem.sh` |
 | `funcionalidade-adicional.png` | outbox contra o LocalStack: A (sem outbox, perdido), B (publicado na volta), C (SNS fora, publicado depois) - 7/7 | cena 3 do `demo-sprint4-nuvem.sh` |
 | `app-regressao.png` | app Flutter: transferência confirmada e uma abortada (422) | app |
-| `frontend-regressao.png` | frontend web: transferência entre agências confirmada | `cd frontend && npm run dev` |
+| `frontend-regressao.png` | frontend web (sem mudanças) contra as agências em containers: transferência 0 → 1 "confirmada (2PC)" | `cd frontend && npm run dev` |
