@@ -1,0 +1,106 @@
+# ICEIBank - Sprint 4: as 3 agências em containers + nuvem local (LocalStack).
+#
+#   docker compose up --build -d          # sobe tudo
+#   docker compose ps                     # estado e healthcheck
+#   docker compose logs -f agencia-2      # logs de uma agência
+#   docker compose stop agencia-1         # derruba uma agência (o volume fica)
+#   docker compose start agencia-1        # ela volta com o mesmo estado
+#   docker compose down                   # derruba tudo (os volumes ficam)
+#   docker compose down -v                # derruba tudo E apaga os volumes
+#
+# Cada agência tem o seu volume (dados-agencia-N) montado em /dados: é ali que
+# ficam o estado persistido (estado-agencia-N.json) e os logs .jsonl.
+# restart: unless-stopped -> uma queda (inclusive as injetadas no 2PC, que
+# terminam o processo com código 1) faz o Docker subir o container de novo.
+
+x-agencia: &agencia
+  build: ./agencia
+  image: iceibank-agencia:sprint4
+  restart: unless-stopped
+  # Sem depends_on do LocalStack de propósito: o 2PC não depende da nuvem. Se
+  # o LocalStack estiver fora, a transferência funciona e só o comprovante falha.
+
+x-ambiente: &ambiente
+  AGENCIA_URLS: http://agencia-0:4000,http://agencia-1:4001,http://agencia-2:4002
+  JWT_SEGREDO: ${JWT_SEGREDO:-troque-este-segredo-jwt}
+  SEGREDO_INTERNO: ${SEGREDO_INTERNO:-troque-este-segredo-entre-agencias}
+  DATA_DIR: /dados
+  MENSAGERIA: "0"
+  # Parte F - nuvem local (LocalStack)
+  AWS_ENDPOINT_URL: http://localstack:4566
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_DEFAULT_REGION: us-east-1
+  SNS_TOPICO_ARN: arn:aws:sns:us-east-1:000000000000:iceibank-transferencias
+
+services:
+  agencia-0:
+    <<: *agencia
+    container_name: iceibank-agencia-0
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "0"
+      PORTA: "4000"
+    ports: ["4000:4000"]
+    volumes: ["dados-agencia-0:/dados"]
+
+  agencia-1:
+    <<: *agencia
+    container_name: iceibank-agencia-1
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "1"
+      PORTA: "4001"
+    ports: ["4001:4001"]
+    volumes: ["dados-agencia-1:/dados"]
+
+  agencia-2:
+    <<: *agencia
+    container_name: iceibank-agencia-2
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "2"
+      PORTA: "4002"
+    ports: ["4002:4002"]
+    volumes: ["dados-agencia-2:/dados"]
+
+  # ---- Parte F: nuvem local ----
+  localstack:
+    image: localstack/localstack:4
+    container_name: iceibank-localstack
+    ports: ["4566:4566"]
+    environment:
+      SERVICES: sns,sqs,lambda,s3,dynamodb,iam,logs
+      # Algumas versões recentes do LocalStack exigem um token (conta gratuita):
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      # A Lambda roda em um container irmão: o LocalStack precisa do Docker.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - localstack-dados:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Cria tópico, fila, bucket, tabela e Lambda (idempotente) e termina.
+  nuvem-setup:
+    image: iceibank-agencia:sprint4
+    build: ./agencia
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    volumes: ["./nuvem:/nuvem:ro"]
+    command: ["python", "/nuvem/criar_recursos.py"]
+    restart: "no"
+
+volumes:
+  dados-agencia-0:
+  dados-agencia-1:
+  dados-agencia-2:
+  localstack-dados:
