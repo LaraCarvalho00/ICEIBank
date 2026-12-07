@@ -8,7 +8,7 @@ print no topo de cada tela. Roteiro do vídeo: `roteiro-video-sprint4.md`.
 
 | Arquivo | O que mostrar | Como gerar |
 |---|---|---|
-| `containers-no-ar.png` | as 3 agências + LocalStack `healthy` | `docker compose up --build -d` e `docker compose ps` |
+| `containers-no-ar.png` | 3 agências + LocalStack `healthy`, volumes, `/saude`, `restart=unless-stopped` (agência 2 com 1 reinício automático após queda injetada) | cena 1 do `demo-sprint4-nuvem.sh` |
 | `persistencia-volume.png` | depósito, queda (`kill -9`) e reinício da agência 0: saldo 1050 preservado (modo local; no compose o estado fica no volume `dados-agencia-0`) | cena 1 do `demo-sprint4.sh` |
 | `2pc-commit.png` | transferência 0 → 1 com 200 `CONFIRMADA`, `coordenador: 2`, votos SIM | cena 2 do `demo-sprint4.sh` |
 | `2pc-abort-saldo-insuficiente.png` | 422 `ABORTADA`: a agência 1 vota NÃO por saldo disponível insuficiente | cena 3 do `demo-sprint4.sh` |
@@ -17,7 +17,7 @@ print no topo de cada tela. Roteiro do vídeo: `roteiro-video-sprint4.md`.
 | `2pc-recuperacao.png` | coordenadora volta e reentrega o COMMIT: tudo `CONFIRMADA`/`ENCERRADA`, 0 em dúvida, total conservado | cena 6 do `demo-sprint4.sh` |
 | `testes-falhas.png` | cenários 10 a 16 e o resumo `51 verificacoes ok, 0 falha(s)` × 3 | cena 7 do `demo-sprint4.sh` |
 | `segredo-interno.png` | sem segredo 401, segredo errado 403, JWT de usuário 401, Bully 401, segredo correto 200 | cena 4 do `demo-sprint4.sh` |
-| `nuvem-comprovantes.png` | comprovantes no DynamoDB/S3 depois de transferências | `uv run --project agencia python nuvem/ver_comprovantes.py` |
-| `funcionalidade-adicional.png` | outbox: cenários A (perdido), B (publicado na volta) e C (SNS fora) | `cd agencia && uv run python testes_outbox.py` |
+| `nuvem-comprovantes.png` | transferência confirmada → comprovante emitido pela Lambda no LocalStack: DynamoDB, S3, fila vazia e o JSON do S3 | cena 2 do `demo-sprint4-nuvem.sh` |
+| `funcionalidade-adicional.png` | outbox contra o LocalStack: A (sem outbox, perdido), B (publicado na volta), C (SNS fora, publicado depois) - 7/7 | cena 3 do `demo-sprint4-nuvem.sh` |
 | `app-regressao.png` | app Flutter: transferência confirmada e uma abortada (422) | app |
 | `frontend-regressao.png` | frontend web: transferência entre agências confirmada | `cd frontend && npm run dev` |
