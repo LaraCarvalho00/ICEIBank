@@ -6,6 +6,13 @@ Atalho: `bash demo-sprint4.sh` (ou `MODO=docker bash demo-sprint4.sh`) passa
 pelas cenas de `persistencia-volume` a `testes-falhas` em ordem, com o nome do
 print no topo de cada tela. Roteiro do vídeo: `roteiro-video-sprint4.md`.
 
+**Vídeo:** `video-demonstracao.mp4` (3 min 36 s, 1280x800, via Git LFS). Cenas:
+containers, persistência no volume, 2PC com COMMIT, ABORT por saldo/conta,
+segredo entre agências, bloqueio do 2PC com a coordenadora fora do ar,
+recuperação, testes de falha, comprovante na nuvem (LocalStack), outbox e
+regressão do frontend. Todas as saídas do terminal e o painel do cluster vêm de
+uma execução real contra o `docker compose` com LocalStack.
+
 | Arquivo | O que mostrar | Como gerar |
 |---|---|---|
 | `containers-no-ar.png` | 3 agências + LocalStack `healthy`, volumes, `/saude`, `restart=unless-stopped` (agência 2 com 1 reinício automático após queda injetada) | cena 1 do `demo-sprint4-nuvem.sh` |
