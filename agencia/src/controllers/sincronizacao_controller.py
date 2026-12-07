@@ -36,7 +36,7 @@ import os
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from .. import config
+from .. import config, estado
 from ..esquemas import OperacaoOffline
 from ..estado import ID_AGENCIA, INICIO_PROCESSO, contas, operacoes_sincronizadas, registro, relogio, trava_contas
 from ..services.relogio_vetorial import comparar
@@ -125,6 +125,7 @@ def sincronizar(op: OperacaoOffline):
                 "conta": atualizada,
             }
             operacoes_sincronizadas[op.idOperacao] = resultado
+            estado.salvar()
             return resultado
 
         if relacao != "IGUAIS":
@@ -155,7 +156,7 @@ def sincronizar(op: OperacaoOffline):
                     "idOperacao": op.idOperacao,
                     "vetorBase": op.vetorBase,
                     "vetorServidor": versao,
-                    "contaServidor": dict(conta),
+                    "contaServidor": estado.visao_conta(conta),
                     "escritasConcorrentes": nao_vistas,
                 },
             )
@@ -168,4 +169,5 @@ def sincronizar(op: OperacaoOffline):
 
         resultado = {"status": "APLICADA", "idOperacao": op.idOperacao, "relacao": relacao, "conta": atualizada}
         operacoes_sincronizadas[op.idOperacao] = resultado
+        estado.salvar()
         return resultado

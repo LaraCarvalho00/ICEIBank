@@ -7,10 +7,15 @@ operação que altera estado é carimbada com o relógio vetorial
 Sprint 3: o carimbo da última alteração fica guardado na própria conta
 (``conta["vetor"]``, a versão da conta) e volta em todas as respostas - é o que
 o app Flutter usa como ``vetorBase`` das operações feitas offline.
+
+Sprint 4: toda alteração é gravada em disco (``estado.salvar()``, atômico)
+antes de responder, e as respostas trazem ``saldoReservado`` (débitos de 2PC
+preparados e ainda não decididos) e ``saldoDisponivel``. Saques só podem usar
+o saldo disponível: dinheiro prometido a uma transação não pode sair.
 """
 from fastapi import HTTPException
 
-from .. import config
+from .. import config, estado
 from ..esquemas import CriarContaIn, ValorIn
 from ..estado import ID_AGENCIA, contas, registro, relogio, trava_contas
 
@@ -34,12 +39,13 @@ def criar_conta(dados: CriarContaIn) -> dict:
             "saldo": dados.saldoInicial or 0,
             "vetor": ts,
         }
+        estado.salvar()
         registro.registrar(
             "CRIAR_CONTA",
             ts,
             {"id": dados.id, "nomeAluno": dados.nomeAluno, "saldoInicial": dados.saldoInicial},
         )
-        return dict(contas[dados.id])
+        return estado.visao_conta(contas[dados.id])
 
 
 def _conta_ou_404(id_conta: int) -> dict:
@@ -51,7 +57,7 @@ def _conta_ou_404(id_conta: int) -> dict:
 
 def consultar_saldo(id_conta: int) -> dict:
     with trava_contas:
-        return dict(_conta_ou_404(id_conta))
+        return estado.visao_conta(_conta_ou_404(id_conta))
 
 
 def aplicar_deposito(id_conta: int, valor: float, extra: dict | None = None) -> dict:
@@ -61,25 +67,31 @@ def aplicar_deposito(id_conta: int, valor: float, extra: dict | None = None) -> 
         ts = relogio.evento_local()
         conta["saldo"] += valor
         conta["vetor"] = ts
+        estado.salvar()
         registro.registrar(
             "DEPOSITO", ts, {"id": id_conta, "valor": valor, "novoSaldo": conta["saldo"], **(extra or {})}
         )
-        return dict(conta)
+        return estado.visao_conta(conta)
 
 
 def aplicar_saque(id_conta: int, valor: float, extra: dict | None = None) -> dict:
     """Regra de saque, compartilhada com a sincronização offline."""
     with trava_contas:
         conta = _conta_ou_404(id_conta)
-        if conta["saldo"] < valor:
-            raise HTTPException(status_code=400, detail="Saldo insuficiente.")
+        reservado = estado.saldo_reservado(id_conta)
+        if conta["saldo"] - reservado < valor:
+            detalhe = "Saldo insuficiente."
+            if reservado:
+                detalhe += f" R$ {reservado:.2f} estao reservados por transferencia(s) em andamento (2PC)."
+            raise HTTPException(status_code=400, detail=detalhe)
         ts = relogio.evento_local()
         conta["saldo"] -= valor
         conta["vetor"] = ts
+        estado.salvar()
         registro.registrar(
             "SAQUE", ts, {"id": id_conta, "valor": valor, "novoSaldo": conta["saldo"], **(extra or {})}
         )
-        return dict(conta)
+        return estado.visao_conta(conta)
 
 
 def depositar(id_conta: int, dados: ValorIn) -> dict:

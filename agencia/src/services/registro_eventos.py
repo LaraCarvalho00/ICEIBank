@@ -15,14 +15,14 @@ import os
 import threading
 from datetime import datetime, timezone
 
+from ..persistencia import pasta_dados as pasta_dados_padrao
+
 
 class RegistroEventos:
     def __init__(self, nome_agencia: str) -> None:
         self.nome_agencia = nome_agencia
-        pasta_dados = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "..", "..", "data"
-        )
-        os.makedirs(pasta_dados, exist_ok=True)
+        # Sprint 4: a pasta vem de DATA_DIR (o volume do container), se definida.
+        pasta_dados = pasta_dados_padrao()
         self.caminho_arquivo = os.path.join(
             pasta_dados, f"eventos-{nome_agencia}.jsonl"
         )
