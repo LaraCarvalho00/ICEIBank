@@ -8,8 +8,9 @@ Decisões de design (detalhadas e justificadas em RESPOSTAS.md):
   comparação em tempo constante.
 - **Token:** HS256, expira em ``JWT_EXPIRACAO_MIN`` minutos (padrão 30). Claims:
   ``sub`` (usuário), ``escopo``, ``iat``, ``exp``.
-- **Comunicação entre agências:** no Sprint 1 era uma chamada REST com token de
-  escopo ``"interno"``. No Sprint 2 o crédito virou mensagem no RabbitMQ, que
+- **Comunicação entre agências (Sprint 4):** segredo compartilhado próprio
+  (``SEGREDO_INTERNO``, cabeçalho ``X-Segredo-Agencia``), ver o fim do arquivo.
+  No Sprint 1 era uma chamada REST com token de escopo ``"interno"``. No Sprint 2 o crédito virou mensagem no RabbitMQ, que
   não passa pelo FastAPI - a confiança ali vem das credenciais do broker (ver
   RESPOSTAS.md, Parte C, pergunta 3). No Sprint 3 o escopo ``"interno"`` volta
   a ser usado pelas mensagens de eleição (``/bully/eleicao`` e
@@ -91,20 +92,46 @@ def requer_token(authorization: str | None = Header(default=None)) -> dict:
     return _decodificar(authorization)
 
 
-def requer_token_interno(authorization: str | None = Header(default=None)) -> dict:
-    """Dependency das rotas agência -> agência (Sprint 3: eleição de líder).
+# --- Sprint 4: segredo compartilhado entre as agências ----------------------------
+#
+# Até o Sprint 3 as rotas agência -> agência (Bully) aceitavam um JWT de escopo
+# "interno" assinado com o MESMO JWT_SEGREDO dos usuários: quem tivesse esse
+# segredo conseguia forjar tanto tokens de usuário quanto mensagens internas.
+# No Sprint 4 as rotas internas (Bully e 2PC) passam a exigir um segredo
+# PRÓPRIO, compartilhado só entre as agências (``SEGREDO_INTERNO``), enviado
+# no cabeçalho ``X-Segredo-Agencia``. Um usuário com JWT válido não consegue
+# votar, decidir uma transação ou se declarar coordenador.
 
-    Exige um JWT de escopo ``"interno"``, assinado com o mesmo segredo. Um
-    usuário comum (escopo ``"usuario"``) não consegue forjar uma mensagem de
-    eleição ou se declarar coordenador.
+CABECALHO_SEGREDO = "X-Segredo-Agencia"
+_SEGREDO_INTERNO_PADRAO = "iceibank-dev-segredo-interno-troque-em-producao"
+SEGREDO_INTERNO = os.environ.get("SEGREDO_INTERNO", _SEGREDO_INTERNO_PADRAO)
+
+if SEGREDO_INTERNO == _SEGREDO_INTERNO_PADRAO:
+    print(
+        "[seguranca] AVISO: usando SEGREDO_INTERNO padrao (inseguro). "
+        "Defina a variavel de ambiente SEGREDO_INTERNO (igual nas 3 agencias).",
+        file=sys.stderr,
+    )
+if SEGREDO_INTERNO == JWT_SEGREDO:
+    print("[seguranca] AVISO: SEGREDO_INTERNO igual ao JWT_SEGREDO; use segredos diferentes.", file=sys.stderr)
+
+
+def requer_token_interno(
+    x_segredo_agencia: str | None = Header(default=None, alias=CABECALHO_SEGREDO),
+    x_agencia_origem: str | None = Header(default=None, alias="X-Agencia-Origem"),
+) -> dict:
+    """Dependency das rotas agência -> agência (Bully e 2PC).
+
+    401 sem o cabeçalho; 403 com segredo errado. A comparação é em tempo
+    constante (``hmac.compare_digest``) para não vazar o segredo por timing.
     """
-    claims = _decodificar(authorization)
-    if claims.get("escopo") != "interno":
-        raise HTTPException(403, "Rota interna: exige token de escopo 'interno'.")
-    return claims
+    if not x_segredo_agencia:
+        raise HTTPException(401, f"Rota interna: envie o cabecalho {CABECALHO_SEGREDO}.")
+    if not hmac.compare_digest(x_segredo_agencia.encode(), SEGREDO_INTERNO.encode()):
+        raise HTTPException(403, "Rota interna: segredo entre agencias invalido.")
+    return {"sub": f"agencia-{x_agencia_origem}" if x_agencia_origem else "agencia", "escopo": "interno"}
 
 
 def cabecalho_interno(id_agencia: int) -> dict:
-    """Cabeçalho ``Authorization`` que uma agência usa ao chamar outra."""
-    token = criar_token(sub=f"agencia-{id_agencia}", escopo="interno", expira_em=timedelta(minutes=1))
-    return {"Authorization": f"Bearer {token}"}
+    """Cabeçalhos que uma agência envia ao chamar uma rota interna de outra."""
+    return {CABECALHO_SEGREDO: SEGREDO_INTERNO, "X-Agencia-Origem": str(id_agencia)}
