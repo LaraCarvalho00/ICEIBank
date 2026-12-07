@@ -168,10 +168,13 @@ class Api {
           .cast<String, dynamic>();
 
   /// Sempre para a agência da conta de ORIGEM; o backend decide se é local ou
-  /// se publica no RabbitMQ.
+  /// se passa pelo 2PC (Sprint 4). 200 = confirmada; 422 = abortada (vira
+  /// [ErroApi] com o motivo em `detail`); 503/504 = sem líder / resultado
+  /// incerto, também [ErroApi] com a mensagem do servidor.
   Future<Map<String, dynamic>> transferir(int origem, int destino, double valor) async =>
       ((await _requisitar(ConfigApp.agenciaDaConta(origem), 'POST', '/transferencias',
-              corpo: {'idOrigem': origem, 'idDestino': destino, 'valor': valor})) as Map)
+              corpo: {'idOrigem': origem, 'idDestino': destino, 'valor': valor},
+              timeout: ConfigApp.timeoutTransferencia)) as Map)
           .cast<String, dynamic>();
 
   // ---- Sprint 3 -------------------------------------------------------------------

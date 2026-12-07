@@ -21,6 +21,11 @@ class ConfigApp {
   /// Intervalos do app.
   static const Duration timeoutRequisicao = Duration(seconds: 3);
   static const Duration timeoutLider = Duration(milliseconds: 1500);
+
+  /// Sprint 4: a transferência entre agências passa pelo 2PC (votação +
+  /// decisão, coordenadas pela líder) e pode levar mais que uma requisição
+  /// simples - no pior caso, prazo do voto (2 s) + envio da decisão.
+  static const Duration timeoutTransferencia = Duration(seconds: 12);
   static const Duration intervaloPainelLider = Duration(seconds: 2);
   static const Duration intervaloTentativaSync = Duration(seconds: 4);
 }

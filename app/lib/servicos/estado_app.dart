@@ -460,13 +460,16 @@ class EstadoApp extends ChangeNotifier {
         '${h.substring(16, 20)}-${h.substring(20)}';
   }
 
-  /// Transferência exige conexão: o dinheiro sai para outra agência (via
-  /// RabbitMQ) e não dá para "desfazer" otimisticamente do lado do app.
+  /// Transferência exige conexão: entre agências ela é uma transação
+  /// distribuída (2PC, Sprint 4) e não dá para aplicá-la otimisticamente do
+  /// lado do app. Se for abortada (422), o [ErroApi] sobe com o motivo e a
+  /// tela mostra o aviso; o saldo não muda.
   Future<String> transferir(int origem, int destino, double valor) async {
     final r = await _comRede(() => api.transferir(origem, destino, valor));
     await abrirConta(origem);
-    if (contas.containsKey(destino) &&
-        ConfigApp.agenciaDaConta(destino) == ConfigApp.agenciaDaConta(origem)) {
+    // Com o 2PC confirmado, o crédito já foi aplicado (ou será, assim que o
+    // participante confirmar): recarrega o destino se ele estiver no app.
+    if (contas.containsKey(destino)) {
       await abrirConta(destino);
     }
     return '${r['mensagem']}';
