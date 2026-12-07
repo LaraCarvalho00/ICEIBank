@@ -1,7 +1,7 @@
 [project]
 name = "iceibank-agencia"
-version = "3.0.0"
-description = "Agencia do ICEIBank - Sprint 3 (Eleicao de lider Bully + sincronizacao offline-first)"
+version = "4.0.0"
+description = "Agencia do ICEIBank - Sprint 4 (2PC coordenado pela lider + containers + LocalStack)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -9,6 +9,7 @@ dependencies = [
     "pyjwt>=2.10",
     "pika>=1.3",
     "httpx>=0.27",
+    "boto3>=1.35",
 ]
 
 [tool.uv]

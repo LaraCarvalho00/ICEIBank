@@ -70,13 +70,11 @@ URL_RABBITMQ = _url_rabbitmq()
 EXCHANGE = "iceibank.eventos"
 EXCHANGE_DLX = "iceibank.dlx"
 
-if not URL_RABBITMQ:
-    raise SystemExit(
-        "Defina a variavel de ambiente RABBITMQ_URL com a URL AMQP da sua "
-        "instancia CloudAMQP antes de iniciar. No PowerShell:\n"
-        '  $env:RABBITMQ_URL="amqps://usuario:senha@host.cloudamqp.com/vhost"\n'
-        "ou grave a linha RABBITMQ_URL=amqps://... em agencia/.env.local"
-    )
+# Sprint 4: a transferência entre agências passou a usar o 2PC (HTTP entre as
+# agências), e o RabbitMQ deixou de ser obrigatório. Ele só é usado se houver
+# RABBITMQ_URL e MENSAGERIA != "0" - para drenar créditos antigos da fila e
+# manter a dead-letter queue do Sprint 2 consultável.
+HABILITADA = bool(URL_RABBITMQ) and os.environ.get("MENSAGERIA", "1") != "0"
 
 # O pika é muito verboso em INFO (cada handshake vira várias linhas).
 logging.getLogger("pika").setLevel(logging.WARNING)
@@ -104,6 +102,8 @@ def routing_key_credito(id_agencia: int) -> str:
 
 
 def _conectar() -> pika.BlockingConnection:
+    if not HABILITADA:
+        raise pika.exceptions.AMQPConnectionError("mensageria desabilitada (sem RABBITMQ_URL ou MENSAGERIA=0)")
     parametros = pika.URLParameters(URL_RABBITMQ)
     parametros.connection_attempts = 3
     parametros.retry_delay = 2

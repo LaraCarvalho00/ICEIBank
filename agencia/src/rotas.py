@@ -7,6 +7,10 @@ controllers) e da autenticação (Parte F):
 - as rotas de conta e ``/transferencias`` exigem um JWT de usuário
   (``Authorization: Bearer <token>``).
 
+Sprint 4: as rotas agência -> agência (``/bully/eleicao``,
+``/bully/coordenador`` e ``/2pc/*``, menos ``GET /2pc/transacoes``) exigem o
+segredo compartilhado entre as agências (``X-Segredo-Agencia``).
+
 A rota interna ``/contas/{id}/creditar-remoto`` do Sprint 1 deixou de existir:
 no Sprint 2 o crédito vindo de outra agência chega pelo RabbitMQ (ver
 ``main.py`` e ``services/mensageria.py``).
@@ -17,6 +21,7 @@ from .controllers import (
     auth_controller,
     bully_controller,
     contas_controller,
+    dois_pc_controller,
     historico_controller,
     mensagens_mortas_controller,
     sincronizacao_controller,
@@ -95,7 +100,8 @@ router.add_api_route(
 )
 
 # ---- Sprint 3: eleição de líder (Bully) ----
-# Mensagens entre agências: exigem token de escopo "interno".
+# Mensagens entre agências: exigem o segredo compartilhado (Sprint 4,
+# cabeçalho X-Segredo-Agencia - ver seguranca.py).
 _interno = [Depends(requer_token_interno)]
 router.add_api_route(
     "/bully/eleicao",
@@ -123,3 +129,20 @@ router.add_api_route(
     tags=["sincronizacao"],
     responses={409: {"description": "Conflito: a conta mudou enquanto o app estava offline."}},
 )
+
+# ---- Sprint 4: Two-Phase Commit ----
+router.add_api_route("/2pc/coordenar", dois_pc_controller.coordenar, methods=["POST"],
+                     dependencies=_interno, tags=["2pc"])
+router.add_api_route("/2pc/preparar", dois_pc_controller.preparar, methods=["POST"],
+                     dependencies=_interno, tags=["2pc"])
+router.add_api_route("/2pc/decidir", dois_pc_controller.decidir, methods=["POST"],
+                     dependencies=_interno, tags=["2pc"])
+router.add_api_route("/2pc/transacoes/{id_transacao}/decisao", dois_pc_controller.consultar_decisao,
+                     methods=["GET"], dependencies=_interno, tags=["2pc"])
+router.add_api_route("/2pc/falhas", dois_pc_controller.ver_falha, methods=["GET"],
+                     dependencies=_interno, tags=["2pc"])
+router.add_api_route("/2pc/falhas", dois_pc_controller.armar_falha, methods=["POST"],
+                     dependencies=_interno, tags=["2pc"])
+# Observação (estado_transacoes.py): o que esta agência sabe de cada transação.
+router.add_api_route("/2pc/transacoes", dois_pc_controller.listar_transacoes, methods=["GET"],
+                     dependencies=_usuario, tags=["2pc"])

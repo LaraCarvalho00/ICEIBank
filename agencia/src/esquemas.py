@@ -25,6 +25,10 @@ class TransferenciaIn(BaseModel):
     idOrigem: int = Field(ge=0)
     idDestino: int = Field(ge=0)
     valor: float = Field(gt=0)
+    # Sprint 4: chave de idempotência opcional. Reenviar a MESMA transferência
+    # com o mesmo idTransacao (ex.: a resposta se perdeu) devolve o resultado já
+    # decidido em vez de transferir de novo. Sem ela, a agência gera um UUID.
+    idTransacao: str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
     @model_validator(mode="after")
     def _contas_diferentes(self):
@@ -81,3 +85,36 @@ class OperacaoOffline(BaseModel):
     valor: float = Field(gt=0)
     vetorBase: list[int] = Field(min_length=NUMERO_AGENCIAS, max_length=NUMERO_AGENCIAS)
     criadaEm: str | None = Field(default=None, description="Hora do aparelho, só para exibição.")
+
+
+# ---- Sprint 4: Two-Phase Commit (rotas internas) ----
+
+class CoordenarIn(BaseModel):
+    """``POST /2pc/coordenar``: a agência que recebeu a transferência pede à
+    líder que a conduza."""
+    idTransacao: str = Field(min_length=8, max_length=64)
+    idOrigem: int = Field(ge=0)
+    idDestino: int = Field(ge=0)
+    valor: float = Field(gt=0)
+
+
+class PrepararIn(BaseModel):
+    """``POST /2pc/preparar`` (fase 1): "você pode se comprometer com isto?"."""
+    idTransacao: str = Field(min_length=8, max_length=64)
+    coordenador: int = Field(ge=0, lt=NUMERO_AGENCIAS)
+    papel: Literal["DEBITO", "CREDITO"]
+    idConta: int = Field(ge=0)
+    valor: float = Field(gt=0)
+    vetor: list[int] = Field(min_length=NUMERO_AGENCIAS, max_length=NUMERO_AGENCIAS)
+
+
+class DecidirIn(BaseModel):
+    """``POST /2pc/decidir`` (fase 2): a decisão do coordenador."""
+    idTransacao: str = Field(min_length=8, max_length=64)
+    decisao: Literal["COMMIT", "ABORT"]
+    vetor: list[int] | None = Field(default=None, min_length=NUMERO_AGENCIAS, max_length=NUMERO_AGENCIAS)
+
+
+class FalhaIn(BaseModel):
+    """``POST /2pc/falhas``: arma (ou desarma, com ``null``) um ponto de queda."""
+    ponto: str | None = None

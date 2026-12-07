@@ -17,11 +17,26 @@ OFFSET = int(os.environ.get("OFFSET", "0"))
 NUMERO_AGENCIAS = 3
 PORTA_BASE = 4000 + OFFSET
 
-AGENCIAS = [
-    {"id": 0, "url": f"http://localhost:{PORTA_BASE}"},
-    {"id": 1, "url": f"http://localhost:{PORTA_BASE + 1}"},
-    {"id": 2, "url": f"http://localhost:{PORTA_BASE + 2}"},
-]
+
+def _urls_agencias() -> list[str]:
+    """URLs das 3 agências.
+
+    Fora de containers, todas rodam na mesma máquina: ``localhost:4000+i``.
+    Sprint 4: dentro do ``docker compose`` cada agência é um container com o
+    seu próprio nome na rede interna (``http://agencia-0:4000``...), então as
+    URLs vêm da variável ``AGENCIA_URLS`` (separadas por vírgula, na ordem dos
+    IDs).
+    """
+    bruto = os.environ.get("AGENCIA_URLS", "").strip()
+    if bruto:
+        urls = [u.strip().rstrip("/") for u in bruto.split(",") if u.strip()]
+        if len(urls) != NUMERO_AGENCIAS:
+            raise SystemExit(f"AGENCIA_URLS deve ter {NUMERO_AGENCIAS} URLs separadas por virgula")
+        return urls
+    return [f"http://localhost:{PORTA_BASE + i}" for i in range(NUMERO_AGENCIAS)]
+
+
+AGENCIAS = [{"id": i, "url": url} for i, url in enumerate(_urls_agencias())]
 
 
 def agencia_responsavel(id_conta: int) -> int:

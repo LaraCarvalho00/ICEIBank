@@ -1,145 +1,143 @@
 """Controller de transferências (MVC: Controller).
 
-- Transferência LOCAL (origem e destino na mesma agência): débito e crédito são
-  dois eventos locais - relógio vetorial com ``evento_local()``.
-- Transferência ENTRE AGÊNCIAS (Sprint 2): o débito é local; o crédito vira uma
-  MENSAGEM publicada no RabbitMQ (routing key ``agencia.<destino>.creditar``),
-  com o vetor de envio anexado (regra 2, ``ao_enviar()``). A agência de destino
-  consome quando estiver no ar e aplica a regra 3 (``ao_receber()``) em
-  ``processar_credito_remoto``.
+- Transferência LOCAL (origem e destino na mesma agência): débito e crédito na
+  mesma agência, sob a mesma trava e gravados em disco de uma vez só
+  (``estado.salvar()`` atômico) - não precisa de protocolo distribuído.
+- Transferência ENTRE AGÊNCIAS (Sprint 4): passa pelo **Two-Phase Commit**.
+  Esta agência (a de entrada, dona da conta de origem) não debita nada: ela
+  pede à LÍDER eleita pelo Bully que coordene a transação
+  (``POST /2pc/coordenar``) e devolve ao cliente o resultado:
 
-Mudou o significado da resposta: no Sprint 1, 200 queria dizer "o crédito já foi
-aplicado na outra agência"; agora quer dizer só "a mensagem foi aceita pelo
-broker". O crédito acontece depois, de forma assíncrona.
+  - 200 ``CONFIRMADA``: débito e crédito vão acontecer os dois (a decisão
+    COMMIT está gravada no disco da coordenadora);
+  - 422 ``ABORTADA``: nenhum dos dois acontece (saldo insuficiente, conta de
+    destino inexistente, participante fora do ar...);
+  - 503: não há líder no momento (eleição em andamento);
+  - 504: a coordenadora caiu no meio - o resultado é INCERTO para o cliente,
+    que pode reenviar a mesma transferência com o mesmo ``idTransacao``
+    (idempotente) depois que ela voltar.
 
-LIMITAÇÃO CONHECIDA: se a mensagem chegar e a conta de destino não existir (ex.:
-a agência reiniciou e perdeu as contas em memória), o crédito não é aplicado e o
-débito na origem também não é desfeito. Compensar isso é assunto do Sprint 4
-(Saga). Por enquanto o caso fica registrado como ``CREDITO_REMOTO_FALHOU`` e a
-mensagem vai para a dead-letter queue da agência (funcionalidade adicional),
-de onde pode ser reprocessada depois que a conta existir.
+Até o Sprint 3 o débito era local e o crédito ia por mensagem no RabbitMQ, e
+uma queda entre as duas etapas fazia o dinheiro sumir. Esse caminho foi
+substituído pelo 2PC; ``processar_credito_remoto`` continua só para drenar
+mensagens antigas da fila quando a mensageria estiver habilitada.
 """
-import uuid
-
+import httpx
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from .. import config
+from .. import config, estado
 from ..esquemas import MensagemCredito, TransferenciaIn
 from ..estado import ID_AGENCIA, contas, registro, relogio, trava_contas
-from ..services import mensageria
+from ..seguranca import cabecalho_interno
+from ..services import bully, dois_pc, mensageria
+
+# A coordenadora pode levar até ~ prazo do voto + envio da decisão.
+TIMEOUT_COORDENACAO = dois_pc.PRAZO_VOTO + 2 * dois_pc.TIMEOUT_DECISAO + 3
 
 
-def transferir(dados: TransferenciaIn) -> dict:
-    # A trava cobre a transferência inteira (inclusive a publicação, que é
-    # curta e tem confirmação): verificar saldo, debitar e, se a publicação
-    # falhar, desfazer - sem outra operação na mesma conta no meio.
-    with trava_contas:
-        return _transferir(dados)
+def transferir(dados: TransferenciaIn):
+    ag_origem = config.agencia_responsavel(dados.idOrigem)
+    if ag_origem != ID_AGENCIA:
+        raise HTTPException(404, f"Conta de origem nao encontrada nesta agencia (pertence a agencia {ag_origem}).")
+    if config.agencia_responsavel(dados.idDestino) == ID_AGENCIA:
+        with trava_contas:
+            return _transferir_local(dados)
+    return _transferir_2pc(dados)
 
 
-def _transferir(dados: TransferenciaIn) -> dict:
+def _transferir_local(dados: TransferenciaIn) -> dict:
     conta_origem = contas.get(dados.idOrigem)
     if conta_origem is None:
         raise HTTPException(404, "Conta de origem nao encontrada nesta agencia.")
-    if conta_origem["saldo"] < dados.valor:
+    conta_destino = contas.get(dados.idDestino)
+    if conta_destino is None:
+        raise HTTPException(404, "Conta de destino nao encontrada.")
+    # Saldo DISPONÍVEL: dinheiro reservado por um 2PC em andamento não pode sair.
+    if conta_origem["saldo"] - estado.saldo_reservado(dados.idOrigem) < dados.valor:
         raise HTTPException(400, "Saldo insuficiente.")
 
-    agencia_destino = config.agencia_responsavel(dados.idDestino)
-
-    # O débito é SEMPRE local: esta agência é a dona da conta de origem.
     ts_debito = relogio.evento_local()
     conta_origem["saldo"] -= dados.valor
     conta_origem["vetor"] = ts_debito
-    registro.registrar(
-        "TRANSFERENCIA_DEBITO",
-        ts_debito,
-        {"idOrigem": dados.idOrigem, "idDestino": dados.idDestino, "valor": dados.valor},
-    )
+    ts_credito = relogio.evento_local()
+    conta_destino["saldo"] += dados.valor
+    conta_destino["vetor"] = ts_credito
+    estado.salvar()  # os dois lados no disco de uma vez (gravação atômica)
 
-    # ---- Caso 1: mesma agência - credita direto (outro evento local) ----
-    if agencia_destino == ID_AGENCIA:
-        conta_destino = contas.get(dados.idDestino)
-        if conta_destino is None:
-            conta_origem["saldo"] += dados.valor  # desfaz o débito
-            conta_origem["vetor"] = relogio.evento_local()
-            registro.registrar(
-                "TRANSFERENCIA_DESFEITA",
-                conta_origem["vetor"],
-                {"motivo": "conta de destino inexistente", "idDestino": dados.idDestino},
-            )
-            raise HTTPException(404, "Conta de destino nao encontrada.")
-
-        ts_credito = relogio.evento_local()
-        conta_destino["saldo"] += dados.valor
-        conta_destino["vetor"] = ts_credito
-        registro.registrar(
-            "TRANSFERENCIA_CREDITO",
-            ts_credito,
-            {"idOrigem": dados.idOrigem, "idDestino": dados.idDestino, "valor": dados.valor},
-        )
-        return {
-            "mensagem": "Transferencia concluida (mesma agencia).",
-            "saldoOrigem": conta_origem["saldo"],
-            "saldoDestino": conta_destino["saldo"],
-        }
-
-    # ---- Caso 2: entre agências - publica no RabbitMQ ----
-    # Em vez de chamar a outra agência (Sprint 1), publica um evento. Mesmo que
-    # ela esteja fora do ar agora, a mensagem fica retida na fila durável e é
-    # entregue quando ela voltar.
-    ts_envio = relogio.ao_enviar()  # regra 2: incrementa e anexa o vetor
-    id_mensagem = str(uuid.uuid4())
-    routing_key = mensageria.routing_key_credito(agencia_destino)
-    try:
-        mensageria.publicar(
-            routing_key,
-            {
-                "idMensagem": id_mensagem,
-                "idOrigem": dados.idOrigem,
-                "idConta": dados.idDestino,
-                "valor": dados.valor,
-                "vetorEnvio": ts_envio,
-                "origemAgencia": ID_AGENCIA,
-            },
-        )
-    except mensageria.ErroMensageria as erro:
-        # Aqui dá para desfazer: o broker NÃO aceitou a mensagem, então
-        # nenhum crédito vai acontecer do outro lado.
-        conta_origem["saldo"] += dados.valor
-        conta_origem["vetor"] = relogio.evento_local()
-        registro.registrar(
-            "TRANSFERENCIA_DESFEITA",
-            conta_origem["vetor"],
-            {"motivo": "falha ao publicar no RabbitMQ", "idDestino": dados.idDestino, "erro": str(erro)},
-        )
-        raise HTTPException(503, "Mensageria indisponivel; transferencia nao realizada.")
-
-    registro.registrar(
-        "TRANSFERENCIA_PUBLICADA",
-        ts_envio,
-        {
-            "idMensagem": id_mensagem,
-            "idOrigem": dados.idOrigem,
-            "idDestino": dados.idDestino,
-            "valor": dados.valor,
-            "routingKey": routing_key,
-        },
-    )
+    detalhes = {"idOrigem": dados.idOrigem, "idDestino": dados.idDestino, "valor": dados.valor}
+    registro.registrar("TRANSFERENCIA_DEBITO", ts_debito, detalhes)
+    registro.registrar("TRANSFERENCIA_CREDITO", ts_credito, detalhes)
     return {
-        "mensagem": "Transferencia publicada para a agencia de destino (entrega assincrona).",
-        "idMensagem": id_mensagem,
-        "agenciaDestino": agencia_destino,
+        "status": "CONFIRMADA",
+        "mensagem": "Transferencia concluida (mesma agencia).",
         "saldoOrigem": conta_origem["saldo"],
+        "saldoDestino": conta_destino["saldo"],
     }
 
 
-def processar_credito_remoto(conteudo: dict) -> None:
-    """Consumidor: crédito vindo de outra agência pela fila desta agência.
+def _transferir_2pc(dados: TransferenciaIn):
+    if dados.idOrigem not in contas:
+        raise HTTPException(404, "Conta de origem nao encontrada nesta agencia.")
 
-    Não passa pelo FastAPI, então não há JWT aqui (ver RESPOSTAS.md, Parte C,
-    pergunta 3).
-    """
+    id_tx = dados.idTransacao or dois_pc.novo_id_transacao()
+    lider = bully.lider_atual()
+    if lider is None:
+        raise HTTPException(503, "Sem lider no momento (eleicao em andamento); tente de novo em instantes.")
+
+    registro.registrar(
+        "TRANSFERENCIA_ENVIADA_AO_COORDENADOR",
+        relogio.evento_local(),
+        {"idTransacao": id_tx, "coordenador": lider, "idOrigem": dados.idOrigem,
+         "idDestino": dados.idDestino, "valor": dados.valor},
+    )
+
+    if lider == ID_AGENCIA:
+        try:
+            status, corpo = dois_pc.coordenar(id_tx, dados.idOrigem, dados.idDestino, dados.valor)
+        except dois_pc.ErroProtocolo as erro:
+            raise HTTPException(erro.status, erro.detalhe)
+    else:
+        try:
+            resposta = httpx.post(
+                config.url_agencia(lider) + "/2pc/coordenar",
+                json={"idTransacao": id_tx, "idOrigem": dados.idOrigem,
+                      "idDestino": dados.idDestino, "valor": dados.valor},
+                headers=cabecalho_interno(ID_AGENCIA),
+                timeout=TIMEOUT_COORDENACAO,
+            )
+        except httpx.HTTPError as erro:
+            return JSONResponse(
+                status_code=504,
+                content={
+                    "status": "INCERTA",
+                    "detail": f"A coordenadora (agencia {lider}) nao respondeu ({type(erro).__name__}). "
+                              "O resultado sera resolvido na recuperacao; reenvie com o mesmo idTransacao para consultar.",
+                    "idTransacao": id_tx,
+                    "coordenador": lider,
+                },
+            )
+        status = resposta.status_code
+        try:
+            corpo = resposta.json()
+        except ValueError:
+            corpo = {"detail": resposta.text}
+
+    if status == 200:
+        with trava_contas:
+            conta = contas.get(dados.idOrigem)
+            if conta is not None:
+                corpo["saldoOrigem"] = conta["saldo"]
+                corpo["saldoDisponivelOrigem"] = conta["saldo"] - estado.saldo_reservado(dados.idOrigem)
+    return JSONResponse(status_code=status, content=corpo)
+
+
+# --- legado (Sprint 2): crédito por mensagem no RabbitMQ ---------------------------
+
+def processar_credito_remoto(conteudo: dict) -> None:
+    """Consumidor de créditos que ainda estejam na fila do RabbitMQ (publicados
+    por versões anteriores). Só roda com a mensageria habilitada."""
     try:
         msg = MensagemCredito.model_validate(conteudo)
     except ValidationError as erro:
@@ -150,41 +148,23 @@ def processar_credito_remoto(conteudo: dict) -> None:
         )
         raise mensageria.MensagemRecusada("mensagem invalida")
 
-    # Regra 3: máximo posição a posição com o vetor recebido + incrementa a
-    # própria posição. Vale mesmo que o crédito falhe: a mensagem foi recebida.
     with trava_contas:
-        _creditar_remoto(msg)
-
-
-def _creditar_remoto(msg: MensagemCredito) -> None:
-    ts = relogio.ao_receber(msg.vetorEnvio)
-
-    conta = contas.get(msg.idConta)
-    if conta is None:
+        ts = relogio.ao_receber(msg.vetorEnvio)
+        conta = contas.get(msg.idConta)
+        if conta is None:
+            registro.registrar(
+                "CREDITO_REMOTO_FALHOU",
+                ts,
+                {"idMensagem": msg.idMensagem, "idConta": msg.idConta, "valor": msg.valor,
+                 "origemAgencia": msg.origemAgencia, "motivo": "conta nao encontrada"},
+            )
+            raise mensageria.MensagemRecusada(f"conta {msg.idConta} nao encontrada")
+        conta["saldo"] += msg.valor
+        conta["vetor"] = ts
+        estado.salvar()
         registro.registrar(
-            "CREDITO_REMOTO_FALHOU",
+            "TRANSFERENCIA_CREDITO_REMOTO",
             ts,
-            {
-                "idMensagem": msg.idMensagem,
-                "idConta": msg.idConta,
-                "valor": msg.valor,
-                "origemAgencia": msg.origemAgencia,
-                "motivo": "conta nao encontrada",
-            },
+            {"idMensagem": msg.idMensagem, "idOrigem": msg.idOrigem, "idConta": msg.idConta,
+             "valor": msg.valor, "origemAgencia": msg.origemAgencia, "novoSaldo": conta["saldo"]},
         )
-        raise mensageria.MensagemRecusada(f"conta {msg.idConta} nao encontrada")
-
-    conta["saldo"] += msg.valor
-    conta["vetor"] = ts
-    registro.registrar(
-        "TRANSFERENCIA_CREDITO_REMOTO",
-        ts,
-        {
-            "idMensagem": msg.idMensagem,
-            "idOrigem": msg.idOrigem,
-            "idConta": msg.idConta,
-            "valor": msg.valor,
-            "origemAgencia": msg.origemAgencia,
-            "novoSaldo": conta["saldo"],
-        },
-    )
