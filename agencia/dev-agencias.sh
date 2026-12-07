@@ -13,6 +13,10 @@ cd "$(dirname "$0")"
 
 PORTAS=(4000 4001 4002)
 
+# Sprint 4: a transferência entre agências usa o 2PC; o RabbitMQ virou opcional.
+# Desligado por padrão aqui (MENSAGERIA=1 ./dev-agencias.sh start para ligar).
+export MENSAGERIA="${MENSAGERIA:-0}"
+
 porta_livre() { ! lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 mata_porta() {

@@ -2,6 +2,10 @@
 
 Prints a capturar (PNG nesta pasta). Os comandos partem da raiz do repositório.
 
+Atalho: `bash demo-sprint4.sh` (ou `MODO=docker bash demo-sprint4.sh`) passa
+pelas cenas de `persistencia-volume` a `testes-falhas` em ordem, com o nome do
+print no topo de cada tela. Roteiro do vídeo: `roteiro-video-sprint4.md`.
+
 | Arquivo | O que mostrar | Como gerar |
 |---|---|---|
 | `containers-no-ar.png` | as 3 agências + LocalStack `healthy` | `docker compose up --build -d` e `docker compose ps` |
