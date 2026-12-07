@@ -57,7 +57,7 @@ import httpx
 from .. import config, estado
 from ..estado import ID_AGENCIA, registro, relogio, trava_contas
 from ..seguranca import cabecalho_interno
-from . import falhas
+from . import falhas, nuvem
 
 PRAZO_VOTO = float(os.environ.get("PRAZO_VOTO_S", "2"))
 TIMEOUT_DECISAO = float(os.environ.get("TIMEOUT_DECISAO_S", "2"))
@@ -185,6 +185,13 @@ def coordenar(id_transacao: str, id_origem: int, id_destino: int, valor: float) 
 
         falhas.ponto("coord-apos-decidir", {"idTransacao": id_transacao})
         _fase_decisao(id_transacao, ao_vivo=True)
+        if not nuvem.USAR_OUTBOX:
+            # Sem outbox (OUTBOX=0): publica direto, no fim. Uma queda entre a
+            # decisão e esta linha perde o comprovante (Parte F, Pergunta 3).
+            with trava_contas:
+                rec_final = dict(estado.transacoes_coordenador[id_transacao])
+            if rec_final["decisao"] == COMMIT:
+                nuvem.publicar_comprovante_direto(rec_final)
     finally:
         with trava_contas:
             _em_andamento.discard(id_transacao)
@@ -236,21 +243,20 @@ def _decidir(id_transacao: str, decisao: str, motivo: str) -> None:
         rec["motivo"] = motivo
         rec["estado"] = "DECIDIDA"
         rec["decididaEm"] = estado.agora()
+        if decisao == COMMIT and nuvem.habilitada() and nuvem.USAR_OUTBOX:
+            # Funcionalidade adicional (padrão outbox): o evento do comprovante
+            # entra no MESMO arquivo e na MESMA gravação atômica da decisão.
+            # Ou os dois ficam no disco, ou nenhum - não existe "decidiu mas
+            # esqueceu de publicar". Quem publica é outra thread (nuvem.py).
+            nuvem.enfileirar_no_outbox(rec)
         estado.salvar()
         registro.registrar(
             "COORD_DECISAO",
             relogio.evento_local(),
             {"idTransacao": id_transacao, "decisao": decisao, "motivo": motivo},
         )
-    if decisao == COMMIT:
-        _ao_confirmar(rec)
-
-
-def _ao_confirmar(rec: dict) -> None:
-    """Gancho chamado depois que um COMMIT foi gravado (Parte F: comprovante)."""
-    from . import nuvem
-
-    nuvem.publicar_comprovante_direto(rec)
+    if decisao == COMMIT and nuvem.USAR_OUTBOX:
+        nuvem.publicar_outbox_em_segundo_plano()  # não espera o próximo ciclo
 
 
 def _fase_decisao(id_transacao: str, ao_vivo: bool = False) -> None:
@@ -485,6 +491,7 @@ def _laco_recuperacao() -> None:
                 ultimo_coord = time.monotonic()
                 _recuperar_coordenador()
             _recuperar_participante()
+            nuvem.publicar_outbox()  # funcionalidade adicional: outbox
         except Exception as erro:  # a thread não pode morrer por um erro pontual
             print(f"[2pc] erro na recuperacao: {erro!r}", flush=True)
         time.sleep(min(1.0, INTERVALO_DUVIDA))
@@ -507,5 +514,6 @@ def resumo() -> dict:
                 key=lambda t: t["criadaEm"],
             ),
             "comoParticipante": sorted(estado.transacoes_participante.values(), key=lambda t: t["criadaEm"]),
+            "outbox": list(estado.outbox),
             "contas": [estado.visao_conta(c) for c in sorted(estado.contas.values(), key=lambda c: c["id"])],
         }

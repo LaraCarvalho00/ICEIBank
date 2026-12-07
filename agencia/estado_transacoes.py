@@ -87,6 +87,12 @@ def imprimir(dados: dict[int, dict | None], filtro: str | None) -> None:
                 duvida = "  <-- EM DUVIDA" if t["estado"] == "PREPARADA" else ""
                 print(f"    {_curto(t['idTransacao']):<16}{t['papel']:<9}{t['idConta']:>6}{t['valor']:>10.2f}  "
                       f"{t['voto']:<5}{t['estado']:<12}ag {t['coordenador']}{duvida}")
+        outbox = d.get("outbox") or []
+        if outbox:
+            pend = [e for e in outbox if not e["publicado"]]
+            print(f"  OUTBOX (comprovantes p/ SNS): {len(outbox) - len(pend)} publicado(s), {len(pend)} pendente(s)"
+                  + "".join(f"\n    pendente {_curto(e['idEvento'])} tentativas={e['tentativas']} erro={e['ultimoErro']}"
+                            for e in pend))
         if not coord and not part:
             print("  (nenhuma transacao)")
 

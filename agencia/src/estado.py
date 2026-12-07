@@ -60,6 +60,12 @@ transacoes_coordenador: dict[str, dict] = {}
 # resposta). Torna POST /sync/operacoes idempotente. Persistido no Sprint 4.
 operacoes_sincronizadas: dict[str, dict] = {}
 
+# Sprint 4 - funcionalidade adicional (padrão outbox): eventos de comprovante a
+# publicar no SNS, gravados junto com a decisão COMMIT que os gerou.
+#   {"idEvento", "evento", "publicado": bool, "tentativas", "criadoEm",
+#    "publicadoEm", "messageId", "ultimoErro"}
+outbox: list[dict] = []
+
 # Protege "ler -> decidir -> alterar -> salvar" contra o threadpool do FastAPI
 # e as threads de recuperação do 2PC. Reentrante porque regras se reaproveitam.
 trava_contas = threading.RLock()
@@ -97,6 +103,7 @@ def salvar() -> None:
                 "transacoesParticipante": transacoes_participante,
                 "transacoesCoordenador": transacoes_coordenador,
                 "operacoesSincronizadas": operacoes_sincronizadas,
+                "outbox": outbox,
             },
         )
 
@@ -110,11 +117,13 @@ def _carregar() -> None:
     transacoes_participante.update(dados.get("transacoesParticipante", {}))
     transacoes_coordenador.update(dados.get("transacoesCoordenador", {}))
     operacoes_sincronizadas.update(dados.get("operacoesSincronizadas", {}))
+    outbox.extend(dados.get("outbox", []))
     em_duvida = sum(1 for t in transacoes_participante.values() if t["estado"] == "PREPARADA")
     print(
         f"[estado] carregado de {CAMINHO_ESTADO}: {len(contas)} conta(s), "
         f"{len(transacoes_participante)} transacao(oes) como participante ({em_duvida} em duvida), "
-        f"{len(transacoes_coordenador)} como coordenador",
+        f"{len(transacoes_coordenador)} como coordenador, "
+        f"{sum(1 for e in outbox if not e['publicado'])} evento(s) pendente(s) no outbox",
         flush=True,
     )
 

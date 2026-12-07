@@ -78,5 +78,7 @@ def saude() -> dict:
         "transacoesEmDuvida": em_duvida,
         "transacoesAbertasComoCoordenador": abertas,
         "nuvem": nuvem.habilitada(),
+        "outbox": nuvem.USAR_OUTBOX,
+        "outboxPendentes": nuvem.pendentes_outbox(),
         "mensageria": mensageria.HABILITADA,
     }
