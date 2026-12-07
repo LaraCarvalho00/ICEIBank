@@ -272,12 +272,42 @@ Antes disso, o mesmo código de nuvem tinha sido exercitado contra o emulador
 
 ## Questões das Partes A a F
 
-> **Observação:** recebi do roteiro do Sprint 4 só as seções 1 e 2 (visão
-> geral e escopo). As perguntas de cada parte não estavam no material que
-> eu tinha. Abaixo respondo às duas que a seção 2 menciona explicitamente.
-> As demais entram aqui assim que eu tiver o texto das Partes A a F.
+> **Observação:** o texto que tive em mãos do roteiro do Sprint 4 foi o das
+> seções 1 e 2. Delas vêm o enunciado da Pergunta 3 da Parte A, o da Parte F
+> (coordenadora caindo entre decidir e publicar) e o bloqueio da Parte D. As
+> outras perguntas abaixo seguem os temas que a seção 2 atribui a cada parte
+> e são respondidas com o que foi implementado e observado nos testes.
 
-**Parte A, Pergunta 3 - o relógio vetorial reinicia em zero quando a agência
+### Parte A - Persistência em disco
+
+**Pergunta 1 - Por que gravar com arquivo temporário + `fsync` + rename, e
+não escrever direto no `estado-agencia-N.json`?**
+
+Escrever direto trunca o arquivo e o reescreve aos poucos. Uma queda no meio
+(o `os._exit(1)` dos testes, ou um `kill -9` do Docker) deixaria um JSON pela
+metade, e na volta a agência não conseguiria ler nem o estado antigo. Em
+`persistencia.gravar_json_atomico` o conteúdo novo vai para um temporário na
+**mesma pasta**, o `fsync` garante que ele está no disco, e o `os.replace`
+troca os nomes de forma atômica (no mesmo sistema de arquivos, o rename é
+tudo ou nada). O `fsync` da pasta garante que o próprio rename sobreviva a uma
+queda de energia. Resultado: quem lê vê a versão antiga inteira ou a nova
+inteira. No pior caso sobra um `.tmp` órfão, que é ignorado.
+
+**Pergunta 2 - Por que o participante grava a promessa antes de responder
+SIM, e a coordenadora grava a decisão antes de avisar?**
+
+Porque uma resposta é uma promessa para outro processo, e promessa que não
+sobrevive a uma queda não vale nada. Se o participante respondesse SIM e caísse
+antes de gravar, ele voltaria sem a reserva e poderia deixar o dinheiro ser
+sacado. Aí um COMMIT depois não teria como ser cumprido. Do lado da
+coordenadora, gravar a decisão antes de avisar é o que define o **ponto de
+commit**: se ela cair antes de gravar, ninguém recebeu COMMIT e abortar é
+seguro (aborto presumido). Se cair depois, a decisão está no disco e é
+reentregue na volta. O cenário 10 (`part-apos-votar`) mostra a agência
+voltando com a promessa SIM gravada e resolvendo a dúvida. O cenário 12
+(`coord-apos-decidir`) mostra o COMMIT sendo reentregue.
+
+**Pergunta 3 - O relógio vetorial reinicia em zero quando a agência
 reinicia. Que problema isso causa?**
 
 O vetor não está no `estado-agencia-N.json`. Depois de um reinício, a agência
@@ -301,7 +331,166 @@ Para continuar seguro mesmo que a última gravação se perca, dá para reservar
 "blocos" (gravar `vetor[i] + 1000` e só regravar ao esgotar o bloco). Neste
 sprint isso é a limitação conhecida declarada no roteiro.
 
-**Parte F, Pergunta 3 - e se a coordenadora cair entre decidir e publicar o
+### Parte B - Containers, volumes e reinício automático
+
+**Pergunta 1 - O que acontece com as contas em `docker compose down` e em
+`docker compose down -v`?**
+
+Com `down`, os containers são removidos, mas os volumes nomeados
+(`dados-agencia-0..2`) ficam. No próximo `up`, cada agência lê o
+`/dados/estado-agencia-N.json` e volta com as mesmas contas, reservas e
+transações. O estado está no volume, não no container, e a cena de
+persistência do vídeo mostra isso com `docker compose kill` + `start`. Com
+`down -v` os volumes também são apagados e as agências começam vazias. Foi
+assim que os scripts de demonstração partiram do zero.
+
+**Pergunta 2 - O `restart: unless-stopped` é suficiente para tolerar quedas?**
+
+Não sozinho. Ele só garante que o **processo** volte: o Docker viu o código
+de saída 1 da queda injetada e subiu o container de novo (`RestartCount`
+0 → 1). O que torna isso útil é o que a agência faz ao voltar: carrega o
+estado do volume e roda a recuperação do 2PC (reentrega decisões, aborta
+`INICIADA` sem decisão, consulta a coordenadora sobre promessas em dúvida) e
+o outbox. Sem persistência, reiniciar rápido só traria de volta uma agência
+sem memória. O reinício também não resolve o bloqueio: enquanto a
+coordenadora está fora, os participantes continuam esperando.
+
+**Pergunta 3 - Por que o healthcheck usa `/saude` e por que as agências não
+dependem do LocalStack?**
+
+O `/saude` é público (não precisa de JWT nem segredo) e responde a partir do
+próprio processo, então indica que a API subiu e carregou o estado. Ele
+também mostra a líder, as promessas em dúvida e o outbox pendente, o que ajuda
+no diagnóstico. As agências não têm `depends_on` no LocalStack de propósito:
+a nuvem só emite comprovantes, e o 2PC não pode parar porque ela está fora.
+Com o outbox, um comprovante que não pôde ser publicado fica pendente e sai
+quando o SNS voltar (cenário C do `testes_outbox.py`).
+
+### Parte C - O protocolo 2PC
+
+**Pergunta 1 - Por que reservar o valor na votação em vez de debitar?**
+
+Debitar na fase 1 exigiria "estornar" no ABORT, e nesse meio tempo o saldo
+mostraria um débito que talvez não aconteça. Com a reserva, o saldo só muda no
+COMMIT, e o valor prometido sai do `saldoDisponivel` (`saldo - reservas`),
+que é o que saques, transferências locais e outros 2PC consultam. Assim o
+mesmo dinheiro não é prometido duas vezes: no cenário 15, 10 transferências
+simultâneas de R$ 300 de uma conta com R$ 1000 resultaram em 3 confirmadas e
+saldo final 100, nunca negativo. Na cena de bloqueio do vídeo, um saque de
+R$ 980 de uma conta com R$ 1000 e R$ 50 reservados é recusado.
+
+**Pergunta 2 - Qual é o ponto de commit da transação?**
+
+O momento em que a coordenadora grava a decisão COMMIT no disco
+(`dois_pc._decidir` + `estado.salvar()`). Antes disso a transação ainda pode
+abortar, e é isso que o aborto presumido faz se ela cair. Depois disso ela
+**vai** acontecer nos dois lados, mesmo que alguém caia, porque a decisão é
+reentregue até cada participante confirmar. A resposta 200 ao cliente vem
+depois desse ponto.
+
+**Pergunta 3 - Por que cada operação precisa ser idempotente?**
+
+Porque a recuperação funciona por repetição: a coordenadora reentrega a
+decisão a cada 3 s até ser confirmada, o participante pergunta de novo, e o
+cliente pode reenviar a transferência depois de um 504. Tudo é identificado
+pelo `idTransacao`: `PREPARAR` repetido devolve o mesmo voto sem reservar de
+novo, `DECIDIR` repetido responde "já aplicado", e `POST /transferencias` com
+o mesmo id devolve o resultado já decidido (`repetida: true`). O cenário 6
+(mesmo id duas vezes, débito uma vez só) e o 14 (crédito aplicado **uma** vez
+depois da queda em `part-antes-aplicar`) provam isso.
+
+### Parte D - Falhas, recuperação e o bloqueio do 2PC
+
+**Pergunta 1 - Por que o aborto presumido é seguro?**
+
+Porque a coordenadora só avisa COMMIT depois de gravá-lo. Se, ao reiniciar,
+ela encontra uma transação `INICIADA` sem decisão gravada, é garantido que
+nenhum participante recebeu COMMIT, e abortar não contradiz ninguém. Pelo
+mesmo motivo, uma pergunta sobre uma transação que ela não conhece recebe
+ABORT. No cenário 11 (`coord-antes-decidir`) os participantes ficaram em
+dúvida com R$ 100 reservados. Quando a agência 2 voltou, abortou a transação,
+as reservas foram liberadas e o reenvio do `idTransacao` devolveu 422.
+
+**Pergunta 2 - Por que o participante em dúvida pergunta à coordenadora
+daquela transação, e não à líder atual?**
+
+Só quem coordenou sabe se gravou COMMIT. Se a líder mudou (o Bully elegeu a
+agência 1 quando a 2 caiu), a nova líder não tem registro da transação, e pela
+regra do aborto presumido responderia ABORT. Isso estaria errado no cenário 12,
+em que a antiga coordenadora tinha gravado COMMIT. Por isso a coordenadora
+fica gravada na promessa do participante e a consulta vai sempre para ela.
+
+**Pergunta 3 - O bloqueio do 2PC.**
+
+No cenário 11, com a coordenadora caída depois dos votos SIM, as duas agências
+ficam com a promessa `PREPARADA` e não podem decidir sozinhas. Abortar por
+conta própria seria errado se a coordenadora tivesse gravado COMMIT (cenário
+12), e confirmar seria errado se ela fosse abortar. O dinheiro fica reservado
+(o saque é recusado), e nem a nova líder pode ajudar, porque ela não sabe o
+que a antiga gravou. O cliente recebe 504 `INCERTA` com o `idTransacao`.
+Resolver exigiria um protocolo não bloqueante (3PC, ou consenso tipo
+Paxos/Raft replicando a decisão), fora do escopo do sprint. A cena
+"bloqueio" do vídeo e o print `2pc-bloqueio.png` mostram esse estado, e a
+cena "recuperação" mostra a saída quando a agência 2 volta.
+
+### Parte E - Segredo entre agências e visibilidade das transações
+
+**Pergunta 1 - Por que as rotas internas usam um segredo próprio e não o JWT
+dos usuários?**
+
+No Sprint 3 as mensagens do Bully eram JWT assinados com o mesmo
+`JWT_SEGREDO` dos usuários. Quem obtivesse esse segredo conseguiria forjar
+eleições e, agora, votos e decisões do 2PC, ou seja, mover dinheiro. Com o
+`SEGREDO_INTERNO` separado, no cabeçalho `X-Segredo-Agencia`, um usuário com
+token válido não abre nenhuma rota interna (cenário 7: sem segredo 401,
+segredo errado 403, JWT de usuário 401). A comparação usa
+`hmac.compare_digest`, em tempo constante.
+
+**Pergunta 2 - Que limitações esse segredo compartilhado tem?**
+
+Ele trafega em HTTP puro, então quem escuta a rede o captura. Em produção
+seria preciso TLS (ou mTLS, com um certificado por agência). Por ser o mesmo
+nas 3 agências, ele não identifica **qual** agência mandou a mensagem: o
+`X-Agencia-Origem` é só informativo. Ele também não impede replay de uma
+mensagem capturada (a idempotência por `idTransacao` limita o estrago, mas
+não é autenticação). A rotação exige trocar o valor em todas as agências ao
+mesmo tempo. No compose ele vem de variável de ambiente com um valor padrão
+de desenvolvimento, que deve ser trocado.
+
+**Pergunta 3 - Como o `estado_transacoes.py` ajuda a entender o que está
+acontecendo?**
+
+Ele consulta `GET /2pc/transacoes` de cada agência e mostra, lado a lado, as
+contas (com saldo reservado), as transações como coordenadora (decisão e quem
+ainda não confirmou), as promessas como participante (papel, voto, estado e
+coordenadora, marcando `<-- EM DUVIDA`) e o outbox. Uma agência fora do ar
+aparece como tal. No fim ele soma o total em contas e as promessas em dúvida.
+Com `--vigiar` ele atualiza sozinho, o que permite ver em tempo real o
+bloqueio aparecer e sumir quando a coordenadora volta.
+
+### Parte F - Nuvem local com LocalStack
+
+**Pergunta 1 - Por que SNS → SQS → Lambda, e não a agência chamando a
+Lambda direto?**
+
+O desacoplamento. A coordenadora só publica um evento no tópico e segue: não
+espera o comprovante ser gerado, nem precisa saber quem consome. A fila guarda
+as mensagens se a Lambda estiver lenta ou falhar, e reentrega só as que
+falharam (`batchItemFailures`). O tópico permite acrescentar outros
+consumidores (por exemplo, notificação ao cliente) sem mudar as agências.
+Chamar a Lambda direto amarraria a transferência à disponibilidade e à
+latência dela.
+
+**Pergunta 2 - Por que a Lambda precisa ser idempotente?**
+
+Porque a entrega é "pelo menos uma vez" em dois lugares: a SQS pode entregar
+de novo, e o outbox republica se a agência cair entre publicar e marcar como
+publicado. A Lambda grava no DynamoDB com `attribute_not_exists(idTransacao)`
+e usa um nome determinístico no S3 (`comprovantes/<id>.json`), então
+processar o mesmo evento duas vezes dá `DUPLICADO` e não gera comprovante
+repetido.
+
+**Pergunta 3 - E se a coordenadora cair entre decidir e publicar o
 comprovante?**
 
 Sem cuidado extra, o comprovante se perde: o COMMIT está no disco, os
@@ -311,15 +500,6 @@ queda em `coord-apos-decidir`). A solução implementada é o **padrão outbox**
 (funcionalidade adicional acima): o evento é gravado na mesma escrita atômica
 da decisão e publicado depois por uma thread que sobrevive a reinícios. O preço
 é a entrega "pelo menos uma vez", absorvida pela Lambda idempotente.
-
-**O bloqueio do 2PC (Parte D).** No cenário 11, com a coordenadora caída
-depois dos votos SIM, as duas agências ficam com a promessa `PREPARADA` e não
-podem decidir sozinhas. Abortar por conta própria seria errado se a
-coordenadora tivesse gravado COMMIT (cenário 12), e confirmar seria errado se
-ela fosse abortar. O dinheiro fica reservado (o saque é recusado), e nem a nova
-líder pode ajudar, porque ela não sabe o que a antiga gravou. Resolver exigiria
-um protocolo não bloqueante (3PC, ou consenso tipo Paxos/Raft replicando a
-decisão), fora do escopo do sprint.
 
 ---
 
